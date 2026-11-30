@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreshSort</title>
+<style>
+:root{--bg:#f4f7f2;--ink:#14281a;--mut:#53695a;--card:#fff;--line:#d3ded4;--acc:#2f7d32;--accink:#fff;--ok:#157a3d;--okbg:#dff3e6;--bad:#b42318;--badbg:#fde4e1;--mid:#8a5a00;--midbg:#fff0cc}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1a10;--ink:#eaf4ec;--mut:#9db5a3;--card:#14261a;--line:#284330;--acc:#5fd068;--accink:#0a1f0e;--ok:#6fdc9a;--okbg:#12361f;--bad:#ff8f84;--badbg:#401a17;--mid:#ffd36b;--midbg:#3a2d0a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,Segoe UI,Arial,sans-serif}
+main{max-width:640px;margin:0 auto;padding:18px 16px 40px}
+h1{font-size:34px;margin:0}h2{font-size:20px;margin:0 0 8px}
+.band{background:var(--acc);color:var(--accink);padding:16px;border-radius:8px;margin-bottom:14px}
+.band p{margin:4px 0 0;font-weight:600}
+.card{background:var(--card);border:2px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
+input,select{width:100%;font:inherit;padding:10px;border:2px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+button{font:inherit;cursor:pointer;border-radius:6px;padding:12px 16px;font-weight:600;border:0;background:var(--acc);color:var(--accink);width:100%;margin-top:10px}
+button.g{background:transparent;color:var(--ink);border:2px solid var(--line)}
+.mut{color:var(--mut);font-size:14px}
+#cam{display:flex;justify-content:center;background:var(--bg);border-radius:6px;min-height:120px;align-items:center;overflow:hidden}
+#cam canvas{max-width:100%;height:auto}
+#rs{border-radius:6px;padding:12px;margin-top:10px;font-weight:600;background:var(--midbg);color:var(--mid)}
+#rs.fresh{background:var(--okbg);color:var(--ok)}#rs.rotten{background:var(--badbg);color:var(--bad)}
+#rs b{font-size:22px;display:block}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
+.stats div{background:var(--bg);border-radius:6px;padding:8px 2px}.stats b{display:block;font-size:24px}
+table{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px}td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left}
+</style>
+</head>
+<body>
+<main>
+<div class="band"><h1>FreshSort</h1><p>Camera-based rotten fruit detection and sorting log</p></div>
+
+<input id="mu" type="hidden" value="https://teachablemachine.withgoogle.com/models/y78PlDDFd/">
+<p class="mut" id="ms">Loading model…</p>
+
+<div class="card">
+<h2>Scan a fruit</h2>
+<div id="cam"><span class="mut">Camera is off</span></div>
+<button onclick="startCam()" id="sb">Start camera</button>
+<div id="rs">Waiting for a result…</div>
+<label class="mut" for="act" style="display:block;margin-top:10px">Actual condition (optional, used to measure accuracy)</label>
+<select id="act"><option value="">Not specified</option><option value="fresh">Fresh</option><option value="rotten">Rotten</option></select>
+<button onclick="saveScan()">Save scan</button>
+</div>
+
+<div class="card">
+<h2>Summary</h2>
+<div class="stats"><div><b id="tt">0</b>Scans</div><div><b id="tf">0</b>Fresh</div><div><b id="tr">0</b>Rotten</div><div><b id="ta">–</b>Accuracy</div></div>
+<p class="mut" id="an"></p>
+<table id="pf"></table>
+<h2 style="margin-top:14px">Recent scans</h2>
+<table id="rc"></table>
+<button onclick="csv()">Download CSV</button>
+<button class="g" onclick="clearLog()">Clear log</button>
+</div>
+<p class="mut">Detects visible spoilage only. Results depend on lighting and the training images.</p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.5/dist/teachablemachine-image.min.js"></script>
+<script>
+var THRESH=0.8,KEY='fs_log',model=null,webcam=null,run=false,cur=null,log=[];
+function $(i){return document.getElementById(i)}
+try{log=JSON.parse(localStorage.getItem(KEY)||'[]')}catch(e){}
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(log))}catch(e){}}
+function parse(l){var s=/rotten|spoil|bulok/i.test(l)?'rotten':/fresh|good|sariwa/i.test(l)?'fresh':'none';
+return{s:s,f:l.replace(/rotten|fresh|spoiled|good/ig,'').trim()||'Fruit'}}
+async function loadModel(){
+var u=$('mu').value.trim().replace(/model\.json$/,'');if(u.slice(-1)!=='/')u+='/';
+$('ms').textContent='Loading model…';
+try{model=await tmImage.load(u+'model.json',u+'metadata.json');
+$('ms').textContent='Ready. Press Start camera and hold a fruit in view.';
+try{localStorage.setItem('fs_url',$('mu').value.trim())}catch(e){}}
+catch(e){model=null;$('ms').textContent='Could not load the model. Check the link or the model folder, and open this page through a web server (not by double-clicking the file).'}}
+async function startCam(){
+if(!model){alert('Load the model first.');return}
+if(run){run=false;webcam.stop();$('cam').innerHTML='<span class="mut">Camera is off</span>';$('sb').textContent='Start camera';return}
+try{webcam=new tmImage.Webcam(300,300,true);await webcam.setup();await webcam.play();
+$('cam').innerHTML='';$('cam').appendChild(webcam.canvas);run=true;$('sb').textContent='Stop camera';loop()}
+catch(e){alert('Camera blocked or not found. The camera needs https or localhost, and your permission.')}}
+async function loop(){
+if(!run)return;
+webcam.update();
+var p=await model.predict(webcam.canvas),b=p[0];
+p.forEach(function(x){if(x.probability>b.probability)b=x});
+show(b);
+requestAnimationFrame(loop)}
+function show(b){
+var q=parse(b.className),c=Math.round(b.probability*100),r=$('rs'),m,cls='';
+if(q.s==='none'){m='<b>No fruit detected</b>Place one fruit in front of the camera.'}
+else if(b.probability<THRESH){m='<b>Not sure ('+c+'%)</b>Move closer, steady the fruit, or improve the lighting.'}
+else if(q.s==='fresh'){m='<b>'+q.f+': Fresh ('+c+'%)</b>Sort: keep for sale.';cls='fresh'}
+else{m='<b>'+q.f+': Rotten ('+c+'%)</b>Sort: set aside, do not sell.';cls='rotten'}
+r.className=cls;r.innerHTML=m;
+cur=(q.s!=='none'&&b.probability>=THRESH)?{f:q.f,s:q.s,c:c}:null}
+function saveScan(){
+if(!cur){alert('No confident result to save. Scan a fruit first.');return}
+log.push({t:new Date().toLocaleString(),f:cur.f,s:cur.s,c:cur.c,a:$('act').value});persist();render()}
+function render(){
+var fr=0,ro=0,wa=0,ok=0,pf={};
+log.forEach(function(x){x.s==='fresh'?fr++:ro++;if(x.a){wa++;if(x.a===x.s)ok++}
+pf[x.f]=pf[x.f]||[0,0];pf[x.f][x.s==='fresh'?0:1]++});
+$('tt').textContent=log.length;$('tf').textContent=fr;$('tr').textContent=ro;
+$('ta').textContent=wa?Math.round(ok/wa*100)+'%':'–';
+$('an').textContent=wa?ok+' of '+wa+' scans matched the actual condition.':'Choose the actual condition when saving to measure accuracy.';
+var h='<tr><th>Fruit</th><th>Fresh</th><th>Rotten</th></tr>';
+for(var k in pf)h+='<tr><td>'+esc(k)+'</td><td>'+pf[k][0]+'</td><td>'+pf[k][1]+'</td></tr>';
+$('pf').innerHTML=h;
+var r='<tr><th>Time</th><th>Fruit</th><th>Result</th></tr>';
+log.slice(-8).reverse().forEach(function(x){r+='<tr><td>'+esc(x.t)+'</td><td>'+esc(x.f)+'</td><td>'+x.s+' '+x.c+'%</td></tr>'});
+$('rc').innerHTML=r}
+function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML}
+function csv(){
+if(!log.length){alert('No scans yet.');return}
+var o='time,fruit,predicted,confidence,actual\n';
+log.forEach(function(x){o+=['"'+x.t+'"','"'+x.f+'"',x.s,x.c,x.a].join(',')+'\n'});
+var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([o],{type:'text/csv'}));a.download='freshsort-scans.csv';a.click()}
+function clearLog(){if(confirm('Delete all saved scans on this device?')){log=[];persist();render()}}
+render();
+loadModel();
+</script>
+</body>
+</html>
